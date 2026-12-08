@@ -391,6 +391,19 @@ pub fn poll_in(fd: Fd, timeout_ms: i32) -> i32 {
     unsafe { libc::poll(&mut p, 1, timeout_ms) }
 }
 
+/// `poll()` for `POLLIN` on each descriptor of `fds`; `revents` gets each one's
+/// `revents`. Returns poll()'s result.
+pub fn poll_in_many(fds: &[Fd], revents: &mut [i16], timeout_ms: i32) -> i32 {
+    let mut p: Vec<libc::pollfd> =
+        fds.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+    // SAFETY: p holds p.len() pollfds.
+    let r = unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, timeout_ms) };
+    for (out, pfd) in revents.iter_mut().zip(&p) {
+        *out = pfd.revents;
+    }
+    r
+}
+
 /// `time(NULL)`.
 pub fn time() -> i64 {
     // SAFETY: a NULL argument is allowed.
@@ -895,6 +908,16 @@ pub fn sigaction_default(sig: i32) -> libc::sigaction {
         libc::sigemptyset(&mut new.sa_mask);
         libc::sigaction(sig, &new, &mut old);
         old
+    }
+}
+
+/// `sigemptyset(&set); sigprocmask(SIG_SETMASK, &set, NULL)`: unblock every signal.
+pub fn sigprocmask_clear() {
+    // SAFETY: an all-zero sigset_t is valid storage, emptied before use.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
     }
 }
 

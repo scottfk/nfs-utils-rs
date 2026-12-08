@@ -480,8 +480,8 @@ fn client_odd_messages() {
         // An unknown type: no lookup, SUCCESS (id to name), or the id untouched.
         .probe("msg clnt0 7 0 0 1000 keep")
         .probe("msg clnt0 7 1 4 99 alice@example.org")
-        // A byte right after the name's NUL: no lookup, the message back as it came
-        // (with LOOKUPFAIL made SUCCESS).
+        // A byte right after the name's NUL: looked up as usual since 3.x (2.8.5 sent
+        // the message back as it came).
         .probe("msg clnt0 0 1 4 99 alice@example.org 41")
         .probe("msg clnt0 0 1 0 99 alice@example.org 41")
         // Bytes further on are only echoed.
@@ -493,7 +493,8 @@ fn client_odd_messages() {
 
 #[test]
 fn client_long_names() {
-    // 127 bytes and a NUL in the padding after the array: looked up as 127 bytes.
+    // 127 bytes: looked up. 128 bytes with no NUL in the array: INVALIDMSG added to the
+    // status, whatever follows in the padding (2.8.5 looked at the padding).
     let n127 = format!("{}@example.org", "a".repeat(115));
     let c = clnt("client_long_names")
         .probe(&format!("msg clnt0 0 1 0 0 {n127}"))

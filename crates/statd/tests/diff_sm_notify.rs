@@ -9,7 +9,8 @@ use common::{Case, check, record};
 
 const HOSTS: &str = "127.0.0.1 localhost\n::1 localhost\n\
 127.0.0.2 peer-a peer-a.example.net\n127.0.0.3 peer-b\nfd00::5 peer-six\n\
-127.0.0.4 multi\n127.0.0.5 multi\n10.77.0.9 client.example.net client\n";
+127.0.0.4 multi\n127.0.0.5 multi\n10.77.0.9 client.example.net client\n\
+fd00::5 dual\n127.0.0.2 dual\n";
 
 fn case(name: &str, args: &[&str]) -> Case {
     Case::new(name, "sm-notify", args)
@@ -247,14 +248,26 @@ fn notify_silent_statd_relookup() {
 
 #[test]
 fn notify_rotates_addresses() {
-    // QUIRK: glibc lists 127.0.0.4 then .5; the first try drops .4, and .5 is all that's
-    // left after that.
+    // glibc lists 127.0.0.4 then .5: .4 is tried first and answers. (Until 3.x the first
+    // try rotated, and dropped .4.)
     check(
         case("notify_rotates_addresses", &["-d", "-m", "3"])
             .notify("multi", &[&record("multi", "client")])
             .peer("rpcbind-m5 127.0.0.5 111 drop")
             .peer("rpcbind-m4 127.0.0.4 111 port:32765")
             .peer("statd-m4 127.0.0.4 32765 void"),
+    );
+}
+
+#[test]
+fn notify_rotation_wraps() {
+    // Neither address answers: after every four tries the next one, back to .4 after
+    // .5 (2.8.5 dropped .4 and tried .5 only).
+    check(
+        case("notify_rotation_wraps", &["-d", "-m", "10"])
+            .notify("multi", &[&record("multi", "client")])
+            .peer("rpcbind-m4 127.0.0.4 111 drop")
+            .peer("rpcbind-m5 127.0.0.5 111 drop"),
     );
 }
 
@@ -469,6 +482,81 @@ fn source_name_numeric() {
     // -v with an address: its canonical name is sent, and the socket is bound to it.
     check(good_peer(
         case("source_name_numeric", &["-d", "-v", "10.77.0.9"]).notify("peer-a", &[&record("peer-a", "ignored.name")]),
+        "a",
+        "127.0.0.2",
+    ));
+}
+
+#[test]
+fn notify_both_families() {
+    // One socket per family since 3.x: the IPv4 peer is called from the AF_INET
+    // socket's reserved port, the IPv6 peer from the AF_INET6 one's (the next port).
+    check(good_peer(
+        case("notify_both_families", &["-d"])
+            .notify("peer-six", &[&record("peer-six", "client")])
+            .notify("peer-a", &[&record("peer-a", "client")])
+            .peer("rpcbind-six fd00::5 111 uaddr:fd00::5.127.254")
+            .peer("statd-six fd00::5 32766 void"),
+        "a",
+        "127.0.0.2",
+    ));
+}
+
+#[test]
+fn source_v4_only_ipv6_peer() {
+    // -v with an IPv4 address: no IPv6 source address (logged at debug), so no IPv6
+    // socket. The IPv6-only peer is given up at once, its record kept; exit 0.
+    check(good_peer(
+        case("source_v4_only_ipv6_peer", &["-d", "-v", "10.77.0.9"])
+            .notify("peer-six", &[&record("peer-six", "client")])
+            .notify("peer-a", &[&record("peer-a", "client")])
+            .peer("rpcbind-six fd00::5 111 uaddr:fd00::5.127.254")
+            .peer("statd-six fd00::5 32766 void"),
+        "a",
+        "127.0.0.2",
+    ));
+}
+
+#[test]
+fn source_v6_only_ipv4_peer() {
+    // -v with an IPv6 address: only an IPv6 socket; the IPv4 peer is given up.
+    check(
+        case("source_v6_only_ipv4_peer", &["-d", "-v", "fd00::5"])
+            .notify("peer-six", &[&record("peer-six", "client")])
+            .notify("peer-a", &[&record("peer-a", "client")])
+            .peer("rpcbind-a 127.0.0.2 111 port:32765")
+            .peer("statd-a 127.0.0.2 32765 void")
+            .peer("rpcbind-six fd00::5 111 uaddr:fd00::5.127.254")
+            .peer("statd-six fd00::5 32766 void"),
+    );
+}
+
+#[test]
+fn source_v4_only_dual_peer() {
+    // A peer with an IPv6 and an IPv4 address, and only an IPv4 socket: the
+    // addresses rotate until the IPv4 one comes up.
+    check(good_peer(
+        case("source_v4_only_dual_peer", &["-d", "-v", "10.77.0.9"]).notify("dual", &[&record("dual", "client")]),
+        "a",
+        "127.0.0.2",
+    ));
+}
+
+#[test]
+fn source_unknown_name() {
+    // -v with a name that resolves in neither family: no socket at all.
+    check(case("source_unknown_name", &["-d", "-v", "nowhere"]).notify("peer-a", &[&record("peer-a", "x")]));
+}
+
+#[test]
+fn source_port_both_families() {
+    // -p binds the same port in both families (the IPv6 socket is IPv6-only).
+    check(good_peer(
+        case("source_port_both_families", &["-d", "-p", "4321"])
+            .notify("peer-six", &[&record("peer-six", "client")])
+            .notify("peer-a", &[&record("peer-a", "client")])
+            .peer("rpcbind-six fd00::5 111 uaddr:fd00::5.127.254")
+            .peer("statd-six fd00::5 32766 void"),
         "a",
         "127.0.0.2",
     ));

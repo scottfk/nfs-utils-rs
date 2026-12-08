@@ -95,7 +95,9 @@ fn truncated_other_calls() {
 fn oversized_strings() {
     let a1024 = "a".repeat(1024);
     let a1025 = "a".repeat(1025);
-    let mut c = lockd(fg("oversized_strings"), "void")
+    // squeeze(): how often the loop wakes between calls ("Waiting for client
+    // connections") depends on timing.
+    let mut c = lockd(fg("oversized_strings").squeeze(), "void")
         .probe(&sm_mon("mon_1024", &a1024, "client"))
         .probe(&sm_mon("mon_1025", &a1025, "client"))
         .probe(&sm_mon("my_1025", "peer-a", &a1025))

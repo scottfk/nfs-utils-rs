@@ -8,7 +8,7 @@ fun for me to tinker with in Claude, and the follow-on to
 
 ## Goals
 
-- **Drop-in compatible with nfs-utils 2.8.5** (Gentoo's `net-fs/nfs-utils`), for the
+- **Drop-in compatible with nfs-utils 3.2.1** (Gentoo's `net-fs/nfs-utils-3.2.1`), for the
   programs it covers: the same options, `/etc/nfs.conf` and `/etc/idmapd.conf` handling,
   messages, syslog lines and exit statuses; the same files under `/var/lib/nfs` (`state`,
   `sm/`, `sm.bak/`, with their owners, modes and contents); the same RPC registrations;
@@ -33,13 +33,27 @@ All six phases are done. `sm-notify` (PR #2) and `rpc.statd` (PR #3) are ported,
 the shared support code under them, phase 3 (PR #4) put both through hostile input,
 phase 4 (PR #5) ported `libnfsidmap`, with its three methods built in, and `nfsidmap`,
 and phase 5 (PR #6) `rpc.idmapd`, with the parts of libevent it uses. They give the
-same results as C in all 60 sm-notify, 74 statd, 27 hostile-input, 41 libnfsidmap, 59
+same results as C in all 67 sm-notify, 74 statd, 27 hostile-input, 41 libnfsidmap, 59
 nfsidmap and 59 rpc.idmapd differential cases. Phase 6 (PR #7) added the ebuild,
 `net-fs/nfs-utils-2.8.5_p9999`, rehearsed on two test VMs (an NFS server and a client)
 against the C build: the same results in every step, lock recovery after a server crash
 and after a client crash included. Since 2026-11-26 hydra runs it, eating my own
 dogfood: `rpc.statd`, `sm-notify`, `rpc.idmapd` and `nfsidmap` are nfs-utils-rs's, on
 rpcbind-rs, serving the NFSv4 mounts autofs makes.
+
+Gentoo updates: the reference follows Gentoo's `net-fs/nfs-utils` (the ebuild it
+mirrors is in [tools/GENTOO_EBUILD](tools/GENTOO_EBUILD)). Now `net-fs/nfs-utils-3.2.1`
+(nfs-utils 3.2.1, from 2.8.5; issue #9): sm-notify uses one socket per address family
+and rotates a peer's addresses properly, rpc.idmapd's name check for the client's
+messages was fixed (both quirks are gone from QUIRKS.md), rpc.statd's usage lists
+`-T`/`-U` and its ha-callout child unblocks signals, and both report version 3.1.1, as
+the release does. The ebuild is now `net-fs/nfs-utils-3.2.1_p9999`. Seven new sm-notify
+cases cover both families at once, `-v` addresses in one family only, a peer with
+addresses in both, no socket at all, `-p` in both families and the rotation wrapping
+around; five mutants (the old rotation, the IPv6 socket taking IPv4, given-up hosts
+kept, `INVALIDMSG` not set, the old NUL check) each fail a case. The fake clock's
+`poll()` now lets simultaneous replies land before answering a poll over several
+descriptors, so the two sockets' replies don't race.
 
 Phase 1, groundwork and `sm-notify`:
 
@@ -53,11 +67,12 @@ Phase 1, groundwork and `sm-notify`:
   hand-built `PMAPPROC_GETPORT`, `RPCBPROC_GETADDR`, `SM_NOTIFY` and NLM calls, reply
   parsing), and the path and universal-address helpers;
 - `sm-notify.c`: options and `[sm-notify]` settings, the pid file, `-v` names checked
-  with `getnameinfo()`, the IPv6 socket that also reaches IPv4 peers, the reserved
-  port, the notify list in send order, at most ten calls at once, exponential backoff
-  up to two minutes, a fresh port lookup and the next address after four tries (C
-  drops the first address instead of rotating it; see [QUIRKS.md](QUIRKS.md)), the
-  retry without the domain, giving up after `-m` minutes, and `daemon()`.
+  with `getnameinfo()`, one socket per address family (since 3.x; a `-v` address
+  with none in a family leaves that family out, and peers only reachable there are
+  given up), the reserved port, the notify list in send order, at most ten calls at
+  once, exponential backoff up to two minutes, a fresh port lookup and the next
+  address after four tries, the retry without the domain, giving up after `-m`
+  minutes, and `daemon()`.
 - In rpcbind-rs ([PR #11](https://github.com/scottfk/rpcbind-rs/pull/11)): `tirpc`
   gained `bindresvport_sa()` at a given address and public reply decoding, and a fix
   for the reserved port picked for pids over 65535.
@@ -202,11 +217,12 @@ each step. Ten mutants (the first scan not run at once, the signal number not pa
 Phase 6, packaging:
 
 - [contrib/gentoo/net-fs/nfs-utils/](contrib/gentoo/net-fs/nfs-utils/):
-  `nfs-utils-2.8.5_p9999.ebuild` is Gentoo's `nfs-utils-2.8.5-r1` with a cargo build of
+  `nfs-utils-3.2.1_p9999.ebuild` (first `nfs-utils-2.8.5_p9999`) is Gentoo's
+  `nfs-utils-3.2.1` with a cargo build of
   nfs-utils-rs (live from git, with rpcbind-rs's `tirpc` from its pinned commit) and
   the four programs installed over the C ones. It installs exactly the C package's
   files, plus this README and QUIRKS.md under `/usr/share/doc`. To use it, copy it into
-  a local repository and add `=net-fs/nfs-utils-2.8.5_p9999 **` to
+  a local repository and add `=net-fs/nfs-utils-3.2.1_p9999 **` to
   `package.accept_keywords` and `net-fs/nfs-utils::gentoo` to `package.mask` (remove it
   again to go back to C).
 - [tools/vm-nfscheck.sh](tools/vm-nfscheck.sh): the rehearsal, run as root in two
@@ -243,8 +259,8 @@ Phase 6, packaging:
 The plan and its status live in the [roadmap](#roadmap) below, which is updated as each
 step lands.
 
-The reference is the `nfs-utils-2.8.5` release tarball, built as Gentoo's
-`net-fs/nfs-utils-2.8.5-r1` builds it ([tools/build-reference.sh](tools/build-reference.sh)),
+The reference is the `nfs-utils-3.2.1` release tarball with Gentoo's patches, built as
+Gentoo's `net-fs/nfs-utils-3.2.1` builds it ([tools/build-reference.sh](tools/build-reference.sh)),
 against the system libtirpc 1.3.7, libevent 2.1 and keyutils:
 
 - USE="-caps -junction -kerberos -ldap +libmount -nfsdctl +nfsv3 +nfsv4 -sasl -selinux
@@ -276,7 +292,7 @@ Upstream's code for these programs is about 9,000 lines of C, plus the parts of
 | `crates/idmapd/` | `utils/nfsidmap/nfsidmap.c` (`src/nfsidmap.rs`) and `utils/idmapd/idmapd.c` (`src/idmapd/`: `main.rs`, and `ev.rs` for libevent); the binary is built as `idmapd` and installed as `rpc.idmapd` |
 | `crates/statd/tests/` | differential tests and the harness (adapted from rpcbind-rs); `nsmprobe/` is the fake-peer tool |
 | `crates/idmapd/tests/` | the id-mapping differential tests (with the harness from `crates/statd/tests/`), the fake keyring (`shim/fakekeys.c`) and kernel channels (`shim/fakepipes.c`), and the C library driver (`tools/idmaptest.c`; `tools/idmaptest.rs` is the Rust one) |
-| `contrib/gentoo/` | the ebuild (`net-fs/nfs-utils-2.8.5_p9999`, with Gentoo's `files/`) |
+| `contrib/gentoo/` | the ebuild (`net-fs/nfs-utils-3.2.1_p9999`, with Gentoo's `files/`) |
 | `tools/` | the reference build, and the checks run on the test VMs (`vm-nfscheck.sh`) |
 
 The `tirpc` crate comes from rpcbind-rs as a git dependency pinned to a commit. What
@@ -314,7 +330,11 @@ script forks the same processes in the same order every time, so pids, and with 
 the xids and reserved ports, come out the same in both runs; the probe answers in the
 order calls arrived. To see what each case produced:
 `NFSUTILS_DIFF_SHOW=1 cargo test -- --nocapture`. Each run's files stay in
-`target/difftest/<case>/{c,r}/`.
+`target/difftest/<case>/{c,r}/`. A checkout at a long path leaves no room in
+`sun_path` for the sandbox's sockets: then set `NFSUTILS_DIFFTEST_DIR` to a short
+directory, on the same file system as cargo's target directory and the reference
+(`NFSUTILS_REFERENCE`): the programs are hard-linked into each run, and copies race
+with other tests' forks (`Text file busy`).
 
 For `rpc.statd` the sandbox adds the system's rpcbind (rpcbind-rs on hydra, the same
 in both runs) and the implementation's own sm-notify; the probe stands in for lockd
@@ -382,6 +402,9 @@ else blocked somewhere, which is logged. A file is bound over
    crash (statd and sm-notify doing lock recovery), NFSv4 id mapping, with C and with
    rpcbind-rs, then rolled back through a binary package of the C build.
 
+7. **Gentoo updates:** the reference tracks Gentoo's `net-fs/nfs-utils`. Done:
+   `net-fs/nfs-utils-3.2.1` (nfs-utils 3.2.1, issue #9).
+
 Open questions, to settle in the phase where they come up:
 
 - ~~Whether `libnfsidmap.so.1` also needs a C ABI.~~ Settled in phase 4: no. It is a
@@ -390,8 +413,8 @@ Open questions, to settle in the phase where they come up:
   third-party `.so`) fails the way C fails to `dlopen()` a missing plugin (see
   QUIRKS.md).
 - ~~Phase 6's packaging approach.~~ Settled in phase 6: one ebuild,
-  `net-fs/nfs-utils-2.8.5_p9999` ([contrib/gentoo/](contrib/gentoo/net-fs/nfs-utils/)),
-  which is Gentoo's `nfs-utils-2.8.5-r1` unchanged (the same C build, flags, files and
+  `net-fs/nfs-utils-2.8.5_p9999`, now `-3.2.1_p9999` ([contrib/gentoo/](contrib/gentoo/net-fs/nfs-utils/)),
+  which is Gentoo's `nfs-utils-3.2.1` unchanged (the same C build, flags, files and
   init scripts) plus a cargo build of nfs-utils-rs from git, whose four programs are
   installed over the C ones where C put them. The rest of nfs-utils stays C, and so
   does `libnfsidmap.so.1` with its plugins, for anything else that links it. Two
