@@ -4,6 +4,7 @@
 # 20261126 - Run rust_pkg_setup from pkg_setup - Claude - scottfk
 # 20261126 - Rollback notes: unsigned quickpkgs, restarting the daemons - Claude - scottfk
 # 20261208 - nfs-utils 3.2.1 (Gentoo net-fs/nfs-utils-3.2.1): .tar.xz, udev, libnl always, DOCS, initd loop, no --disable-static - Claude - scottfk
+# 20261208 - Pin by masking net-fs/nfs-utils::gentoo instead of a version - Claude - scottfk
 
 # net-fs/nfs-utils 3.2.1 with rpc.statd, sm-notify, rpc.idmapd and nfsidmap
 # replaced by nfs-utils-rs's (a strict-compatibility Rust port, built live
@@ -11,9 +12,9 @@
 # installed as that ebuild does it: the other programs, libnfsidmap.so.1
 # and its plugins (which the Rust programs don't use: their methods are
 # built in), man pages, init scripts and configuration files.
-# nfs-utils-rs ports 3.2.1 only; pin it with a package.mask of
-# >net-fs/nfs-utils-3.2.1_p9999.  To go back to C:
-# emerge -1 =net-fs/nfs-utils-3.2.1, or from a binary package made with
+# nfs-utils-rs ports 3.2.1 only; keep Gentoo's builds out with a
+# package.mask of net-fs/nfs-utils::gentoo.  To go back to C, remove that
+# mask, then emerge -1 =net-fs/nfs-utils-3.2.1, or from a binary package made with
 # quickpkg: emerge -1K --getbinpkg=n =net-fs/nfs-utils-3.2.1 (a quickpkg is
 # unsigned: with FEATURES=binpkg-request-signature, add
 # FEATURES=-binpkg-request-signature for this emerge).  Then restart
@@ -281,7 +282,8 @@ pkg_postinst() {
 	elog "${EROOT}/usr/share/doc/${PF}/nfs-utils-rs/QUIRKS.md*."
 	elog "Running daemons keep the old programs until they are restarted"
 	elog "(rc-service rpc.statd restart; rc-service rpc.idmapd restart)."
-	elog "To go back, emerge the C release: emerge -1 =net-fs/nfs-utils-3.2.1"
+	elog "To go back, remove any package.mask of net-fs/nfs-utils::gentoo and"
+	elog "emerge the C release: emerge -1 =net-fs/nfs-utils-3.2.1"
 	elog "(or emerge -1K --getbinpkg=n =net-fs/nfs-utils-3.2.1 from a quickpkg,"
 	elog "with FEATURES=-binpkg-request-signature if binary packages must be signed),"
 	elog "then restart rpc.statd and rpc.idmapd again."

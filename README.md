@@ -223,7 +223,8 @@ Phase 6, packaging:
   the four programs installed over the C ones. It installs exactly the C package's
   files, plus this README and QUIRKS.md under `/usr/share/doc`. To use it, copy it into
   a local repository and add `=net-fs/nfs-utils-3.2.1_p9999 **` to
-  `package.accept_keywords` and `>net-fs/nfs-utils-3.2.1_p9999` to `package.mask`.
+  `package.accept_keywords` and `net-fs/nfs-utils::gentoo` to `package.mask` (remove it
+  again to go back to C).
 - [tools/vm-nfscheck.sh](tools/vm-nfscheck.sh): the rehearsal, run as root in two
   VMs: `nfs-a`, the server, and `nfs-b`, a linked clone, the client, on a network of
   their own. Each step's output is kept, normalized, for comparison:
