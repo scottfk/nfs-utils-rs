@@ -3,24 +3,25 @@
 # 20261126 - Created by Claude (claude.ai, Anthropic) - scottfk
 # 20261126 - Run rust_pkg_setup from pkg_setup - Claude - scottfk
 # 20261126 - Rollback notes: unsigned quickpkgs, restarting the daemons - Claude - scottfk
+# 20261208 - nfs-utils 3.2.1 (Gentoo net-fs/nfs-utils-3.2.1): .tar.xz, udev, libnl always, DOCS, initd loop, no --disable-static - Claude - scottfk
 
-# net-fs/nfs-utils 2.8.5 with rpc.statd, sm-notify, rpc.idmapd and nfsidmap
+# net-fs/nfs-utils 3.2.1 with rpc.statd, sm-notify, rpc.idmapd and nfsidmap
 # replaced by nfs-utils-rs's (a strict-compatibility Rust port, built live
-# from git).  Everything else is net-fs/nfs-utils-2.8.5-r1, built and
+# from git).  Everything else is net-fs/nfs-utils-3.2.1, built and
 # installed as that ebuild does it: the other programs, libnfsidmap.so.1
 # and its plugins (which the Rust programs don't use: their methods are
 # built in), man pages, init scripts and configuration files.
-# nfs-utils-rs ports 2.8.5 only; pin it with a package.mask of
-# >net-fs/nfs-utils-2.8.5_p9999.  To go back to C:
-# emerge -1 =net-fs/nfs-utils-2.8.5-r1, or from a binary package made with
-# quickpkg: emerge -1K --getbinpkg=n =net-fs/nfs-utils-2.8.5-r1 (a quickpkg is
+# nfs-utils-rs ports 3.2.1 only; pin it with a package.mask of
+# >net-fs/nfs-utils-3.2.1_p9999.  To go back to C:
+# emerge -1 =net-fs/nfs-utils-3.2.1, or from a binary package made with
+# quickpkg: emerge -1K --getbinpkg=n =net-fs/nfs-utils-3.2.1 (a quickpkg is
 # unsigned: with FEATURES=binpkg-request-signature, add
 # FEATURES=-binpkg-request-signature for this emerge).  Then restart
 # rpc.statd and rpc.idmapd: restarting nfs or nfsclient leaves them running.
 
 EAPI=8
 
-MY_P="nfs-utils-2.8.5"
+MY_P="nfs-utils-3.2.1"
 # nfs-utils-rs's Cargo.lock: update together.
 CRATES="libc@0.2.191"
 declare -A GIT_CRATES=(
@@ -28,14 +29,18 @@ declare -A GIT_CRATES=(
 )
 RUST_MIN_VER="1.88.0"
 
-inherit autotools cargo git-r3 linux-info systemd
+inherit autotools cargo git-r3 linux-info systemd udev
 
 DESCRIPTION="NFS client and server daemons (nfs-utils-rs programs)"
-HOMEPAGE="https://github.com/scottfk/nfs-utils-rs http://linux-nfs.org/"
+HOMEPAGE="
+	https://github.com/scottfk/nfs-utils-rs
+	https://wiki.linux-nfs.org/wiki/index.php/Main_Page
+	https://git.linux-nfs.org/cgit/steved/nfs-utils.git
+"
 
 EGIT_REPO_URI="https://github.com/scottfk/nfs-utils-rs.git"
 SRC_URI="
-	https://downloads.sourceforge.net/nfs/${MY_P}.tar.bz2
+	https://downloads.sourceforge.net/nfs/${MY_P}.tar.xz
 	${CARGO_CRATE_URIS}
 "
 S="${WORKDIR}/${MY_P}"
@@ -64,9 +69,9 @@ RESTRICT="test"
 COMMON_DEPEND="
 	dev-libs/libxml2:=
 	net-libs/libtirpc:=
-	sys-fs/e2fsprogs
 	dev-db/sqlite:3
 	dev-libs/libevent:=
+	>=dev-libs/libnl-3.1:3
 	caps? ( sys-libs/libcap )
 	ldap? (
 		net-nds/openldap:=
@@ -77,7 +82,6 @@ COMMON_DEPEND="
 	)
 	libmount? ( sys-apps/util-linux )
 	nfsdctl? (
-		>=dev-libs/libnl-3.1:3
 		sys-libs/readline:=
 	)
 	nfsv3? ( >=net-nds/rpcbind-0.2.4 )
@@ -106,6 +110,8 @@ BDEPEND="
 	virtual/pkgconfig
 "
 
+DOCS=( README linux-nfs/KNOWNBUGS )
+
 PATCHES=(
 	"${FILESDIR}"/${PN}-2.5.2-no-werror.patch
 	"${FILESDIR}"/${PN}-udev-sysctl.patch
@@ -132,9 +138,10 @@ src_unpack() {
 src_prepare() {
 	default
 
-	sed \
-		-e "/^sbindir/s:= := \"${EPREFIX}\":g" \
-		-i utils/*/Makefile.am || die
+	if [[ -n "${EPREFIX}" ]]; then
+		sed -i "/^sbindir/s:= := \"${EPREFIX}\":g" \
+			utils/*/Makefile.am || die
+	fi
 
 	eautoreconf
 }
@@ -149,7 +156,6 @@ src_configure() {
 	export ac_cv_header_sasl_sasl_h=$(usex sasl)
 
 	local myeconfargs=(
-		--disable-static
 		--with-statedir="${EPREFIX}"/var/lib/nfs
 		--enable-tirpc
 		--with-tirpcinclude="${ESYSROOT}"/usr/include/tirpc/
@@ -195,8 +201,6 @@ src_compile() {
 
 src_install() {
 	default
-	rm linux-nfs/Makefile* || die
-	dodoc -r linux-nfs README
 
 	# Don't overwrite existing xtab/etab, install the original
 	# versions somewhere safe...  more info in pkg_postinst
@@ -221,19 +225,18 @@ src_install() {
 	doins "${FILESDIR}"/exports
 	keepdir /etc/exports.d
 
-	local f list=()
-	if use nfsv4 ; then
-		list+=( rpc.idmapd rpc.pipefs )
-		use kerberos && list+=( rpc.gssd rpc.svcgssd )
+	local initds=( nfs{,client} rpc.statd )
+	if use nfsv4; then
+		initds+=( rpc.{idmapd,pipefs} )
+		use kerberos && initds+=( rpc.{,svc}gssd )
 	fi
 
-	local sedexp=( -e '#placehoder' )
-	use nfsv3 || sedexp+=( -e '/need portmap/d' )
-
-	mkdir -p "${T}/init.d" || die
-	for f in nfs nfsclient rpc.statd "${list[@]}" ; do
-		sed "${sedexp[@]}" "${FILESDIR}/${f}.initd" > "${T}/init.d/${f}" || die
-		doinitd "${T}/init.d/${f}"
+	local f
+	for f in "${initds[@]}" ; do
+		newinitd "${FILESDIR}"/${f}.initd ${f}
+		if ! use nfsv3; then
+			sed -i '/need portmap/d' "${ED}/etc/init.d/${f}" || die
+		fi
 	done
 
 	for f in nfs nfsclient ; do
@@ -256,7 +259,7 @@ src_install() {
 	keepdir /var/lib/nfs/v4recovery
 
 	# No static archives
-	find "${ED}" -name '*.la' -delete || die
+	find "${ED}" -type f -name '*.la' -delete || die
 
 	# The Rust programs over the C ones, where C put them.
 	local bin="${RS}/$(cargo_target_dir)"
@@ -278,8 +281,8 @@ pkg_postinst() {
 	elog "${EROOT}/usr/share/doc/${PF}/nfs-utils-rs/QUIRKS.md*."
 	elog "Running daemons keep the old programs until they are restarted"
 	elog "(rc-service rpc.statd restart; rc-service rpc.idmapd restart)."
-	elog "To go back, emerge the C release: emerge -1 =net-fs/nfs-utils-2.8.5-r1"
-	elog "(or emerge -1K --getbinpkg=n =net-fs/nfs-utils-2.8.5-r1 from a quickpkg,"
+	elog "To go back, emerge the C release: emerge -1 =net-fs/nfs-utils-3.2.1"
+	elog "(or emerge -1K --getbinpkg=n =net-fs/nfs-utils-3.2.1 from a quickpkg,"
 	elog "with FEATURES=-binpkg-request-signature if binary packages must be signed),"
 	elog "then restart rpc.statd and rpc.idmapd again."
 
@@ -292,4 +295,9 @@ pkg_postinst() {
 		einfo "Copying default ${f##*/} from ${EPREFIX}/usr/$(get_libdir)/nfs to ${EPREFIX}/var/lib/nfs"
 		cp -pPR "${f}" "${EROOT}"/var/lib/nfs/
 	done
+	udev_reload
+}
+
+pkg_postrm() {
+	udev_reload
 }

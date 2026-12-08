@@ -37,6 +37,12 @@
 //!
 //! The C programs come from `$NFSUTILS_REFERENCE` (a build tree), by default
 //! `../nfs-utils` (tools/build-reference.sh builds it there).
+//!
+//! `$NFSUTILS_DIFFTEST_DIR` moves `target/difftest` elsewhere: Unix socket paths
+//! under `T` (the probe's, `/dev/log`'s) must fit `sun_path`'s 108 bytes, which a
+//! checkout at a long path doesn't leave room for. Keep it on the same file system as
+//! cargo's target directory and the reference: the programs are hard-linked into each
+//! run, and a copy can fail to exec (`ETXTBSY`) while another test is forking.
 
 #![allow(dead_code)]
 
@@ -54,6 +60,11 @@ fn manifest_dir() -> PathBuf {
 
 fn workspace_dir() -> PathBuf {
     manifest_dir().join("../..").canonicalize().unwrap()
+}
+
+/// `target/difftest`, or `$NFSUTILS_DIFFTEST_DIR`.
+fn difftest_dir() -> PathBuf {
+    std::env::var_os("NFSUTILS_DIFFTEST_DIR").map_or_else(|| workspace_dir().join("target/difftest"), PathBuf::from)
 }
 
 /// The C reference build tree.
@@ -108,7 +119,7 @@ pub fn probe_binary() -> PathBuf {
 /// Build a C helper once into target/difftest/.tools, from `src` (relative to the
 /// workspace).
 fn build_tool(name: &str, args: &[&str], src: &str, libs: &[&str]) -> PathBuf {
-    let dir = workspace_dir().join("target/difftest/.tools");
+    let dir = difftest_dir().join(".tools");
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join(name);
     let tmp = dir.join(format!("{name}.{}", std::process::id()));
@@ -170,7 +181,7 @@ pub fn c_idmaptest() -> PathBuf {
 
 /// Where every run's `T` appears inside its sandbox.
 pub fn fixed_root() -> PathBuf {
-    let p = workspace_dir().join("target/difftest/.root");
+    let p = difftest_dir().join(".root");
     std::fs::create_dir_all(&p).unwrap();
     p
 }
@@ -694,7 +705,7 @@ fn write_files(dir: &Path, files: &[(String, Vec<u8>)]) {
 /// Run one implementation of the case's program.
 pub fn run(case: &Case, imp: &Impl) -> Outcome {
     let label = imp.label;
-    let base = workspace_dir().join("target/difftest").join(&case.name);
+    let base = difftest_dir().join(&case.name);
     let t = base.join(label);
     clean(&t);
     for d in ["bin", "out", "nfs"] {

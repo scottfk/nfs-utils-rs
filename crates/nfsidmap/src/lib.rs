@@ -1,4 +1,4 @@
-//! libnfsidmap from nfs-utils 2.8.5 (`support/nfsidmap`): NFSv4 name and id mapping.
+//! libnfsidmap from nfs-utils 3.2.1 (`support/nfsidmap`): NFSv4 name and id mapping.
 //!
 //! `libnfsidmap.c` is [`core`] and this module (the entry points); its methods,
 //! dynamically loaded plugins in C, are built in: `nsswitch` ([`nss`]), `static`

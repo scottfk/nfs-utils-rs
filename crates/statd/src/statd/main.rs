@@ -1,4 +1,4 @@
-//! rpc.statd: the NSM status monitor, a port of nfs-utils 2.8.5's `utils/statd/statd.c`
+//! rpc.statd: the NSM status monitor, a port of nfs-utils 3.2.1's `utils/statd/statd.c`
 //! and `svc_run.c`, with the rest of `utils/statd` in the submodules.
 //!
 //! lockd asks statd (`SM_MON`, over loopback) to watch a peer; statd records it in
@@ -27,7 +27,10 @@ use tirpc::xdr::{self, XdrDecode, XdrEncode};
 use monitor::MonArg;
 use notlist::Lists;
 
-const VERSION: &str = "2.8.5";
+/// QUIRK: the nfs-utils-3.2.1 release tarball's `configure.ac` still says
+/// `AC_INIT(..., [3.1.1], ...)`, so C's `VERSION` (in `-V` and "Version ... starting")
+/// is 3.1.1.
+const VERSION: &str = "3.1.1";
 
 /// `run_mode` bits.
 const MODE_NODAEMON: i32 = 1;
@@ -131,6 +134,8 @@ fn usage(name_p: &[u8]) {
         "      -d, --no-syslog      Verbose logging to stderr.  Foreground mode only.\n",
         "      -p, --port           Port to listen on\n",
         "      -o, --outgoing-port  Port for outgoing connections\n",
+        "      -T, --nlm-port       NLM TCP port (and UDP, unless set separately)\n",
+        "      -U, --nlm-udp-port   NLM UDP port\n",
         "      -V, -v, --version    Display version information and exit.\n",
         "      -n, --name           Specify a local hostname.\n",
         "      -P                   State directory path.\n",

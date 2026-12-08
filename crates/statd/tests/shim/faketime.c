@@ -11,6 +11,7 @@
  * 20261125 - Copied from rpcbind-rs for the nfs-utils-rs tests - Claude - scottfk
  * 20261125 - Virtual poll() timeouts ($TEST_VIRTUAL_POLL) - Claude - scottfk
  * 20261125 - Virtual select() timeouts, for rpc.statd - Claude - scottfk
+ * 20261208 - Settle multi-descriptor virtual poll()s (sm-notify 3.x has two sockets) - Claude - scottfk
  *
  * If $TEST_FAKETIME names a readable file holding "SECONDS NANOSECONDS",
  * time(), gettimeofday() and clock_gettime(CLOCK_REALTIME) return that
@@ -35,7 +36,10 @@
  * by then, the fake clock moves forward by the whole timeout and poll()
  * returns 0, as if it had waited.  So sm-notify's and statd's retry timers
  * run in moments.  Replies from the test's fake peers arrive well within
- * the real wait.
+ * the real wait.  When a poll() over several descriptors finds one ready,
+ * it waits a moment more and polls again without waiting, so replies sent
+ * at the same time (sm-notify 3.x has an IPv4 and an IPv6 socket) are seen
+ * by the same call, whatever the scheduling.
  *
  * select() with a timeout works the same way, except that a timeout that
  * passes moves the clock on to the start of the second after it.  rpc.statd
@@ -280,6 +284,14 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout)
     r = real(fds, nfds, timeout < wait ? timeout : wait);
     if (r == 0)
         advance_ms(timeout);
+    else if (r > 0 && nfds > 1) {
+        int saved = errno;
+        struct timespec settle = { 0, 50 * 1000 * 1000 };
+
+        nanosleep(&settle, NULL);
+        r = real(fds, nfds, 0);
+        errno = saved;
+    }
     return r;
 }
 

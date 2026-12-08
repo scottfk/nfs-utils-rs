@@ -1,6 +1,6 @@
 # Upstream quirks, kept on purpose
 
-nfs-utils-rs reproduces nfs-utils **2.8.5** (with libtirpc 1.3.7), as Gentoo builds it,
+nfs-utils-rs reproduces nfs-utils **3.2.1** (with libtirpc 1.3.7), as Gentoo builds it,
 exactly, including behavior that looks like a bug. Each item here is marked `QUIRK` in the
 source, or described where the code follows C step by step. Fixing one is a deliberate,
 separate change (ideally upstream as well), not something to slip into the port. Quirks of
@@ -37,12 +37,12 @@ means it's cosmetic or hard to hit.
 | Severity | Quirk | Where | Test |
 |---|---|---|---|
 | high | Replies are matched by xid alone, not by the address they came from: anyone who can guess the (sequential, clock-seeded) xid of a pending call can answer it, and point the `SM_NOTIFY` at another port or end a host's notification. | `sm_notify::Smn::recv_reply` | `reply_spoofed_address` |
-| medium | "Rotating" a peer's addresses after four unanswered tries drops the first one instead of moving it to the end (the loop that looks for the end starts at the removed entry's own link, which it then points at itself). The first try already counts as a rotation, so a host with addresses `a b c` is tried at `b`, then after four tries only at `c`, and `a` never. | `Smn::notify_host` | `notify_rotates_addresses` |
 | low | The check that the reserved port isn't a known service passes the port to `getservbyport()` in host order, which wants network order, so the byte-swapped port is looked up. If one matches, the retry binds the same port again (the pid picks it), up to 100 times. | `sm_notify::Smn::smn_create_socket` | - |
 | low | `nlm_end_grace` is written only when there is no one to notify. With hosts, lockd's grace period ends on its own. | `main` | `no_hosts_syslog`, `notify_one_peer` |
 | low | `/run/sm-notify.pid` is created whenever the state directory is the default one, `-f` or not, and never removed. With `-f` or `-n` an existing one is ignored. With `-P` (or `state-directory-path`) somewhere else there is no pid file at all. | `record_pid` | `already_running*`, `state_dir_other` |
 | low | `Backgrounding to notify hosts...` has a newline in its format, so the syslog message ends in one. | `main` | `notify_backgrounded` |
 | low | After a successful `SM_NOTIFY`, the name sent (the record's `my_name`, or `-v`'s) is cut at its first dot and sent again, so `a.b.c` is tried as `a.b.c`, then as `a`, never as `a.b`. | `Smn::recv_reply` | `notify_one_peer` |
+| low | The version reported ("Version 3.1.1 starting" in the log) is 3.1.1: the nfs-utils-3.2.1 release tarball's `configure.ac` was not bumped. The same goes for rpc.statd. | `VERSION` | `notify_one_peer` and every other case that logs it |
 | low | `generic_setup_basedir()`'s errors (`-P`) go to stderr with the full `argv[0]` and without a newline. | `misc::generic_setup_basedir` | `state_dir_missing`, `state_dir_relative`, `state_dir_too_long` |
 
 ## rpc.statd (utils/statd/)
@@ -55,6 +55,7 @@ means it's cosmetic or hard to hit.
 | low | After `SM_SIMU_CRASH` statd runs sm-notify again, but as the owner of `sm/`; sm-notify finds the first run's `/run/sm-notify.pid`, can't replace it, and exits ("Already notifying clients"): the hosts are never notified again. | `main` | `simu_crash` |
 | low | `my_svc_run()` loops while a callback is due at or before now, but `process_notify_list()` only sends those due strictly before now: each retry first spins on `time()` for up to a second. (Not observable in the tests: the fake clock's `select()` moves on to where the spin would end.) | `my_svc_run` | - |
 | low | If no reserved port can be bound for the callback socket, statd goes on with the socket unbound (lockd then sees calls from an unprivileged port). | `rmtcall::statd_get_socket` | - |
+| low | `-V` prints `rpc.statd version 3.1.1`, and the log says "Version 3.1.1 starting": the nfs-utils-3.2.1 release tarball's `configure.ac` was not bumped. | `VERSION` | `version` |
 | low | The listeners are made after dropping privileges, so `-p` (or `port`) below 1024 fails without capabilities (this build has none) and statd exits. | `main` | `privileged_port` |
 | low | `SM_MON` and `SM_UNMON` turn white space in `my_name` into `_`; `SM_UNMON_ALL` doesn't. | `monitor` | `mon_white_space` |
 | low | An `SM_MON` with a new cookie whose record can't be written drops the existing entry from the monitor list (its record was already deleted). | `monitor::sm_mon` | - |
@@ -118,7 +119,6 @@ three names exactly.
 | low | In nfsd's upcalls an escape always moves on four bytes, even when `%03o` took fewer digits (`\7`): past the end of the field and into the next, whose bytes are then read twice. `%o` takes a sign (`\-01` is too big), and `\000` ends a field early. | `getfield` | `escapes` |
 | low | The upcall's last byte is taken for its newline, whatever it is. | `Idmapd::nfsdcb` | `no_newline` |
 | low | A type other than `user` is a group. An id that isn't a number is 0 (`abc` is root), `+5` is 5, and only ids over 2^32 - 1 are refused. | `Idmapd::nfsdcb` | `name_to_id`, `id_to_name`, `id_parsing` |
-| low | The check "for NULL termination" looks at the byte after the name's NUL: when that isn't 0 (an escaped `\000` in nfsd's upcall, or a client message with bytes there), nothing is looked up. nfsd gets a negative entry; the client gets its message back as it came, with `LOOKUPFAIL` turned into `SUCCESS`. | `Idmapd::imconv` | `escapes`, `client_odd_messages` |
 | low | An answer that doesn't fit nfsd's 257-byte buffer (escaped spaces take four bytes) loses the fields that don't fit, without a message; the newline goes over the last space written. | `addfield` | `reply_overflow` |
 | low | A `Nobody-User` or `Nobody-Group` of 128 bytes or more answers id-to-name failures as `nobody`, while name-to-id failures still get its id. Ids over 2^31 - 1 are logged as negative numbers. | `Idmapd::idtonameres` | `long_nobody`, `client_lookups` |
 | low | An end of file on a channel or a pipe is "no upcall": the descriptor stays readable and the loop spins, logging the last `errno` again for a client at `-v`. When it spins logging, `SIGTERM` can deadlock: `sig_die()` logs from the signal handler, and if that interrupts the loop's own `syslog()` call, the lock is already held. The port makes the same calls. | `Idmapd::nfsdcb`, `nfscb`, `sig_die` | `channel_eof_spins`, `client_reset` |

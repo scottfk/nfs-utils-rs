@@ -66,6 +66,9 @@ impl State {
         let pid = sys::fork();
         match pid {
             0 => {
+                // "mountd keeps SIGTERM et al blocked for signalfd": the child
+                // unblocks every signal before the exec (new in 3.x).
+                sys::sigprocmask_clear();
                 let mut argv = vec![prog.clone(), event.to_vec(), arg1.to_vec(), arg2.to_vec()];
                 if arg3 >= 0 {
                     argv.push(buf);

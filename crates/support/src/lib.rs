@@ -1,4 +1,4 @@
-//! The parts of nfs-utils 2.8.5's `support/` that `rpc.statd`, `sm-notify` and the
+//! The parts of nfs-utils 3.2.1's `support/` that `rpc.statd`, `sm-notify` and the
 //! id-mapping programs use: `xlog.c`, `conffile.c`, `support/nsm` (the on-disk monitor
 //! records and the hand-built NSM calls), and the helpers they need from
 //! `support/misc` and `support/nfs`. Each module names the file it ports.

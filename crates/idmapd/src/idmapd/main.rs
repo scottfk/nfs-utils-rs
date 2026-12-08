@@ -1,4 +1,4 @@
-//! rpc.idmapd from nfs-utils 2.8.5 (`utils/idmapd/idmapd.c`): the NFSv4 id-mapping
+//! rpc.idmapd from nfs-utils 3.2.1 (`utils/idmapd/idmapd.c`): the NFSv4 id-mapping
 //! daemon.
 //!
 //! It answers two kinds of requests:
@@ -87,7 +87,7 @@ impl Msg {
     fn set_status(&mut self, s: u8) {
         self.0[STATUS_AT] = s;
     }
-    /// `im_name[i]` (C reads past the array into the padding for `i == 128`).
+    /// `im_name[i]`.
     fn name_byte(&self, i: usize) -> u8 {
         self.0[NAME_AT + i]
     }
@@ -748,9 +748,10 @@ impl Idmapd {
                 }
             }
             IDMAP_CONV_NAMETOID => {
-                let len = (0..IDMAP_NAMESZ - 1).find(|&i| im.name_byte(i) == 0).unwrap_or(IDMAP_NAMESZ - 1);
-                // "Check for NULL termination just to be careful": the byte after it.
-                if im.name_byte(len + 1) != 0 {
+                // "Check for NULL termination just to be careful": a name that fills
+                // im_name without a NUL is an invalid message.
+                if (0..IDMAP_NAMESZ).all(|i| im.name_byte(i) != 0) {
+                    im.set_status(im.status() | IDMAP_STATUS_INVALIDMSG);
                     return;
                 }
                 self.nametoidres(im);

@@ -1,5 +1,5 @@
 //! sm-notify: tell every host in `sm.bak/` that this host rebooted (`SM_NOTIFY`), a
-//! port of nfs-utils 2.8.5's `utils/statd/sm-notify.c`.
+//! port of nfs-utils 3.2.1's `utils/statd/sm-notify.c`.
 
 use support::bfmt;
 use support::conffile::{NFS_CONFFILE, conf_get_bool, conf_get_num, conf_get_str, conf_init_file};
@@ -20,7 +20,10 @@ use tirpc::xdr::XdrMem;
 const NSM_TIMEOUT: u32 = 2;
 const NSM_MAX_TIMEOUT: u32 = 120;
 const NLM_END_GRACE_FILE: &[u8] = b"/proc/fs/lockd/nlm_end_grace";
-const VERSION: &str = "2.8.5";
+/// QUIRK: the nfs-utils-3.2.1 release tarball's `configure.ac` still says
+/// `AC_INIT(..., [3.1.1], ...)`, so C's `VERSION` (in `-V` and "Version ... starting")
+/// is 3.1.1.
+const VERSION: &str = "3.1.1";
 
 /// `struct nsm_host`.
 #[derive(Debug)]
@@ -38,6 +41,26 @@ struct Host {
     xid: u32,
 }
 
+/// `struct nsm_sockets`: one datagram socket per address family, so IPv4 peers are
+/// reached without IPv4-mapped IPv6 addresses. Either may be -1 when that family is
+/// unavailable (no IPv6, or `-v` has no address in it).
+#[derive(Debug, Clone, Copy)]
+struct Socks {
+    v4: sys::Fd,
+    v6: sys::Fd,
+}
+
+impl Socks {
+    /// `smn_sock_for_family()`.
+    fn for_family(&self, fam: i32) -> sys::Fd {
+        match fam {
+            libc::AF_INET => self.v4,
+            libc::AF_INET6 => self.v6,
+            _ => -1,
+        }
+    }
+}
+
 /// The program's globals.
 #[derive(Debug)]
 struct Smn {
@@ -45,7 +68,6 @@ struct Smn {
     force: bool,
     nsm_hostname: Vec<u8>,
     nsm_state: i32,
-    nsm_family: i32,
     opt_debug: i32,
     opt_update_state: bool,
     opt_max_retry: u32,
@@ -57,11 +79,10 @@ struct Smn {
 }
 
 impl Smn {
-    /// `smn_lookup()`.
+    /// `smn_lookup()`: IPv4 and IPv6 addresses (`IPV6_SUPPORTED`).
     fn smn_lookup(&self, name: &[u8]) -> Option<Vec<AddrInfo>> {
-        let fam = if self.nsm_family == libc::AF_INET { libc::AF_INET } else { libc::AF_UNSPEC };
         sys::res_init();
-        match sys::getaddrinfo(Some(name), None, 0, fam, 0, libc::IPPROTO_UDP) {
+        match sys::getaddrinfo(Some(name), None, 0, libc::AF_UNSPEC, 0, libc::IPPROTO_UDP) {
             Ok(ai) => Some(ai),
             Err(e) => {
                 xlog(D_GENERAL, &bfmt!("getaddrinfo(3): {}", sys::gai_strerror(e)));
@@ -87,29 +108,23 @@ impl Smn {
         Some(self.hosts.remove(i))
     }
 
-    /// `smn_socket()`: an IPv6 datagram socket that takes IPv4 too, or IPv4 if the
-    /// system has no IPv6.
-    fn smn_socket(&mut self) -> sys::Fd {
-        let mut sock = sys::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0);
+    /// `smn_socket()`: a non-blocking datagram socket of `family` (IPv6 only, for
+    /// `AF_INET6`); -1 if the family is unavailable (not an error) or on an error.
+    fn smn_socket(&mut self, family: i32) -> sys::Fd {
+        let sock = sys::socket(family, libc::SOCK_DGRAM, 0);
         if sock == -1 {
-            if sys::errno() != libc::EAFNOSUPPORT {
-                xlog(L_ERROR, &bfmt!("Failed to create RPC socket: {}", m()));
+            if sys::errno() == libc::EAFNOSUPPORT {
                 return -1;
             }
-            sock = sys::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
-            if sock < 0 {
-                xlog(L_ERROR, &bfmt!("Failed to create RPC socket: {}", m()));
-                return -1;
-            }
-        } else {
-            self.nsm_family = libc::AF_INET6;
+            xlog(L_ERROR, &bfmt!("Failed to create RPC socket: {}", m()));
+            return -1;
         }
         if sys::setfl(sock, libc::O_NONBLOCK) == -1 {
             xlog(L_ERROR, &bfmt!("fcntl(3) on RPC socket failed: {}", m()));
             sys::close(sock);
             return -1;
         }
-        if self.nsm_family == libc::AF_INET6 && sys::setsockopt_int(sock, libc::SOL_IPV6, libc::IPV6_V6ONLY, 0) == -1 {
+        if family == libc::AF_INET6 && sys::setsockopt_int(sock, libc::SOL_IPV6, libc::IPV6_V6ONLY, 1) == -1 {
             xlog(L_ERROR, &bfmt!("setsockopt(3) on RPC socket failed: {}", m()));
             sys::close(sock);
             return -1;
@@ -117,32 +132,38 @@ impl Smn {
         sock
     }
 
-    /// `smn_bind_address()`.
-    fn smn_bind_address(&self, srcaddr: Option<&[u8]>, srcport: Option<&[u8]>) -> Option<Vec<AddrInfo>> {
-        let mut flags = libc::AI_NUMERICSERV | libc::AI_V4MAPPED;
+    /// `smn_bind_address()`: a source address of `-v` (an `outgoing-addr` that has none
+    /// in `family` only leaves that family out) and port `-p`.
+    fn smn_bind_address(&self, srcaddr: Option<&[u8]>, srcport: Option<&[u8]>, family: i32) -> Option<Vec<AddrInfo>> {
+        let mut flags = libc::AI_NUMERICSERV;
         if srcaddr.is_none() {
             flags |= libc::AI_PASSIVE;
         }
         let service: &[u8] = srcport.unwrap_or(b"");
-        match sys::getaddrinfo(srcaddr, Some(service), flags, self.nsm_family, 0, libc::IPPROTO_UDP) {
+        match sys::getaddrinfo(srcaddr, Some(service), flags, family, 0, libc::IPPROTO_UDP) {
             Ok(ai) => Some(ai),
             Err(e) => {
+                if let Some(src) = srcaddr {
+                    let fam: &str = if family == libc::AF_INET { "IPv4" } else { "IPv6" };
+                    xlog(D_GENERAL, &bfmt!("No {} source address for '{}': {}", fam, src, sys::gai_strerror(e)));
+                    return None;
+                }
                 xlog(L_ERROR, &bfmt!("Invalid bind address or port for RPC socket: {}", sys::gai_strerror(e)));
                 None
             }
         }
     }
 
-    /// `smn_create_socket()`: bound to `-p`'s port, or to a reserved port that
-    /// `/etc/services` doesn't name.
-    fn smn_create_socket(&mut self, srcaddr: Option<&[u8]>, srcport: Option<&[u8]>) -> sys::Fd {
+    /// `smn_create_socket()`: a socket of `family` bound to `-p`'s port, or to a
+    /// reserved port that `/etc/services` doesn't name.
+    fn smn_create_socket(&mut self, family: i32, srcaddr: Option<&[u8]>, srcport: Option<&[u8]>) -> sys::Fd {
         let mut retry_cnt = 0;
         loop {
-            let sock = self.smn_socket();
+            let sock = self.smn_socket(family);
             if sock == -1 {
                 return -1;
             }
-            let Some(ai) = self.smn_bind_address(srcaddr, srcport) else {
+            let Some(ai) = self.smn_bind_address(srcaddr, srcport, family) else {
                 sys::close(sock);
                 return -1;
             };
@@ -174,7 +195,7 @@ impl Smn {
     }
 
     /// `notify()`.
-    fn notify(&mut self, sock: sys::Fd) {
+    fn notify(&mut self, socks: Socks) {
         let mut failtime: i64 = 0;
         if self.opt_max_retry != 0 {
             failtime = sys::time() + i64::from(self.opt_max_retry);
@@ -182,12 +203,12 @@ impl Smn {
         while !self.hosts.is_empty() {
             let now = sys::time();
             let mut sent = 0;
-            let mut wait: i64;
+            let mut wait: i64 = 0;
             if failtime != 0 && now >= failtime {
                 break;
             }
-            loop {
-                wait = self.hosts[0].send_next - now;
+            while let Some(first) = self.hosts.first() {
+                wait = first.send_next - now;
                 if wait > 0 {
                     break;
                 }
@@ -198,7 +219,10 @@ impl Smn {
                     break;
                 }
                 let mut hp = self.hosts.remove(0);
-                self.notify_host(sock, &mut hp);
+                if self.notify_host(socks, &mut hp) {
+                    // Given up: off the list, its record left for a later run.
+                    continue;
+                }
                 wait = i64::from(hp.timeout);
                 hp.timeout <<= 1;
                 if hp.timeout > NSM_MAX_TIMEOUT {
@@ -208,45 +232,71 @@ impl Smn {
                 hp.retries += 1;
                 self.insert_host(hp);
             }
+            // Every host due was given up.
+            if self.hosts.is_empty() {
+                return;
+            }
             xlog(D_GENERAL, &bfmt!("Host {} due in {} seconds", self.hosts[0].name, wait));
             let mut ms = wait.wrapping_mul(1000);
             if ms < 100 {
                 ms = 100;
             }
-            if sys::poll_in(sock, ms as i32) != 1 {
+            let fds: Vec<sys::Fd> = [socks.v4, socks.v6].into_iter().filter(|&fd| fd != -1).collect();
+            let mut revents = [0i16; 2];
+            if sys::poll_in_many(&fds, &mut revents, ms as i32) <= 0 {
                 continue;
             }
-            self.recv_reply(sock);
+            for (&fd, &rev) in fds.iter().zip(&revents) {
+                if rev & libc::POLLIN != 0 {
+                    self.recv_reply(fd);
+                }
+            }
         }
     }
 
-    /// `notify_host()`.
-    fn notify_host(&mut self, sock: sys::Fd, host: &mut Host) {
+    /// `notify_host()`: send the host's next call, from the socket of its current
+    /// address's family. True if there is no such socket for any of its addresses:
+    /// the host is given up.
+    fn notify_host(&mut self, socks: Socks, host: &mut Host) -> bool {
         if host.ai.is_none() {
             host.ai = self.smn_lookup(&host.name);
             if host.ai.is_none() {
                 xlog_warn(&bfmt!("DNS resolution of {} failed; retrying later", host.name));
-                return;
+                return false;
             }
         }
         let ai = host.ai.as_mut().unwrap();
         // After four retransmissions, look the port up again (statd may have
-        // restarted), rotating through the addresses. QUIRK: C's rotation searches for
-        // the list's end from the removed entry's own link, so it links that entry to
-        // itself instead: the first address is dropped, not moved to the end.
+        // restarted), rotating through the addresses.
         if host.retries >= 4 {
-            if ai.len() > 1 {
-                ai.remove(0);
-            }
+            smn_rotate_address(ai);
             nfs_set_port(&mut ai[0].addr, 0);
             host.retries = 0;
         }
+        // No socket for the current address's family: rotate through the others,
+        // looking for one there is a socket for.
+        let naddr = ai.len();
+        let mut tried = 0;
+        let sock = loop {
+            let sock = socks.for_family(family(&ai[0].addr));
+            if sock != -1 {
+                break sock;
+            }
+            if tried + 1 >= naddr {
+                xlog_warn(&bfmt!("No usable source address to notify {}; giving up", host.name));
+                return true;
+            }
+            smn_rotate_address(ai);
+            nfs_set_port(&mut ai[0].addr, 0);
+            tried += 1;
+        };
         let sa = &ai[0].addr;
         host.xid = if nfs_get_port(sa) == 0 {
             nsm_xmit_rpcbind(sock, sa, SM_PROG, SM_VERS)
         } else {
             nsm_xmit_notify(sock, sa, SM_PROG, &host.notify_arg, self.nsm_state)
         };
+        false
     }
 
     /// `smn_defer()`.
@@ -325,9 +375,16 @@ fn smn_alloc_host(
         last_used: timestamp,
         send_next: 0,
         timeout: NSM_TIMEOUT,
-        // Force an address lookup.
-        retries: 100,
+        retries: 0,
         xid: 0,
+    }
+}
+
+/// `smn_rotate_address()`: the first address moved to the end.
+fn smn_rotate_address(ai: &mut Vec<AddrInfo>) {
+    if ai.len() > 1 {
+        let first = ai.remove(0);
+        ai.push(first);
     }
 }
 
@@ -435,7 +492,6 @@ fn main() {
         force: false,
         nsm_hostname: vec![0; SM_MAXSTRLEN + 1],
         nsm_state: 0,
-        nsm_family: libc::AF_INET,
         opt_debug: 0,
         opt_update_state: true,
         opt_max_retry: 15 * 60,
@@ -540,15 +596,19 @@ fn main() {
     }
 
     let (srcaddr, srcport) = (s.opt_srcaddr.clone(), s.opt_srcport.clone());
-    let sock = s.smn_create_socket(srcaddr.as_deref(), srcport.as_deref());
-    if sock == -1 {
+    let socks = Socks {
+        v4: s.smn_create_socket(libc::AF_INET, srcaddr.as_deref(), srcport.as_deref()),
+        v6: s.smn_create_socket(libc::AF_INET6, srcaddr.as_deref(), srcport.as_deref()),
+    };
+    if socks.v4 == -1 && socks.v6 == -1 {
+        xlog(L_ERROR, b"Failed to create an RPC socket");
         sys::exit(1);
     }
     if !nsm_drop_privileges(-1) {
         sys::exit(1);
     }
 
-    s.notify(sock);
+    s.notify(socks);
 
     if !s.hosts.is_empty() {
         let hosts = std::mem::take(&mut s.hosts);
