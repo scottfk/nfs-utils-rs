@@ -3,8 +3,10 @@
 # 20261126 - Created by Claude (claude.ai, Anthropic) - scottfk
 # 20261126 - Run rust_pkg_setup from pkg_setup - Claude - scottfk
 # 20261126 - Rollback notes: unsigned quickpkgs, restarting the daemons - Claude - scottfk
-# 20261208 - nfs-utils 3.2.1 (Gentoo net-fs/nfs-utils-3.2.1): .tar.xz, udev, libnl always, DOCS, initd loop, no --disable-static - Claude - scottfk
+# 20261208 - nfs-utils 3.2.1 (Gentoo net-fs/nfs-utils-3.2.1): .tar.xz, udev, libnl
+#   always, DOCS, initd loop, no --disable-static - Claude - scottfk
 # 20261208 - Pin by masking net-fs/nfs-utils::gentoo instead of a version - Claude - scottfk
+# 20261211 - Wrap header lines over 120 chars (pkgcheck) - Claude - scottfk
 
 # net-fs/nfs-utils 3.2.1 with rpc.statd, sm-notify, rpc.idmapd and nfsidmap
 # replaced by nfs-utils-rs's (a strict-compatibility Rust port, built live
